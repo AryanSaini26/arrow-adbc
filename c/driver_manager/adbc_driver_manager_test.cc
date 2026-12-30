@@ -1685,6 +1685,60 @@ TEST_F(ConnectionProfiles, SetProfileOption) {
   UnsetProfilePath();
 }
 
+TEST_F(ConnectionProfiles, DirectPathNullAndStaleError) {
+  auto filepath = temp_dir / "direct_profile.toml";
+  {
+    std::ofstream f(filepath);
+    ASSERT_TRUE(f.is_open());
+    f << simple_profile;
+  }
+
+  // NULL error pointer on a valid direct .toml path must not crash and must succeed.
+  struct AdbcConnectionProfile profile = {};
+  ASSERT_EQ(AdbcProfileProviderFilesystem(filepath.string().c_str(), nullptr, &profile,
+                                          nullptr),
+            ADBC_STATUS_OK);
+  ASSERT_NE(profile.release, nullptr);
+  profile.release(&profile);
+
+  // NULL error pointer on a profile with an unsupported option value must fail cleanly.
+  auto bad_filepath = temp_dir / "bad_profile.toml";
+  {
+    toml::table bad_profile{
+        {"profile_version", 1},
+        {"driver", "adbc_driver_sqlite"},
+        {"Options", toml::table{{"unsupported", toml::array{1, 2, 3}}}},
+    };
+    std::ofstream f(bad_filepath);
+    ASSERT_TRUE(f.is_open());
+    f << bad_profile;
+  }
+  struct AdbcConnectionProfile bad_out = {};
+  ASSERT_EQ(AdbcProfileProviderFilesystem(bad_filepath.string().c_str(), nullptr,
+                                          &bad_out, nullptr),
+            ADBC_STATUS_INVALID_ARGUMENT);
+  if (bad_out.release) {
+    bad_out.release(&bad_out);
+  }
+
+  // Reusing an AdbcError with a stale message from a prior failure must not reject a valid profile.
+  struct AdbcError stale_error = ADBC_ERROR_INIT;
+  struct AdbcConnectionProfile dummy_out = {};
+  ASSERT_EQ(AdbcProfileProviderFilesystem("", nullptr, &dummy_out, &stale_error),
+            ADBC_STATUS_INVALID_ARGUMENT);
+  ASSERT_NE(stale_error.message, nullptr);
+
+  struct AdbcConnectionProfile profile2 = {};
+  ASSERT_EQ(AdbcProfileProviderFilesystem(filepath.string().c_str(), nullptr, &profile2,
+                                          &stale_error),
+            ADBC_STATUS_OK);
+  ASSERT_NE(profile2.release, nullptr);
+  profile2.release(&profile2);
+  if (stale_error.release) {
+    stale_error.release(&stale_error);
+  }
+}
+
 TEST_F(ConnectionProfiles, HierarchicalProfile) {
   auto filepath = temp_dir / "dev" / "profile.toml";
   std::filesystem::create_directories(filepath.parent_path());
